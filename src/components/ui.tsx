@@ -1,18 +1,78 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import type { ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Pressable,
   StyleSheet,
   Text,
   View,
+  type GestureResponderEvent,
+  type PressableProps,
   type StyleProp,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { springs } from '@/lib/motion';
 import { colors, radius, spacing, type } from '@/theme';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+/**
+ * The app's one press behavior. The control sinks the instant a finger lands
+ * (not on release) and springs back from wherever it is, so a quick tap, a
+ * long hold and a drag-away-to-cancel all feel continuous.
+ */
+export function PressableScale({
+  scaleTo = 0.97,
+  style,
+  onPressIn,
+  onPressOut,
+  children,
+  ...rest
+}: Omit<PressableProps, 'style' | 'children'> & {
+  /** How far it sinks. Smaller controls can take a deeper press. */
+  scaleTo?: number;
+  style?: StyleProp<ViewStyle>;
+  children?: ReactNode;
+}) {
+  const [pressed] = useState(() => new Animated.Value(0));
+
+  const animate = (toValue: number) =>
+    Animated.spring(pressed, {
+      toValue,
+      useNativeDriver: true,
+      ...(toValue === 1 ? springs.pressIn : springs.pressOut),
+    }).start();
+
+  return (
+    <AnimatedPressable
+      {...rest}
+      onPressIn={(event: GestureResponderEvent) => {
+        animate(1);
+        onPressIn?.(event);
+      }}
+      onPressOut={(event: GestureResponderEvent) => {
+        animate(0);
+        onPressOut?.(event);
+      }}
+      style={[
+        style,
+        {
+          opacity: pressed.interpolate({ inputRange: [0, 1], outputRange: [1, 0.86] }),
+          transform: [
+            { scale: pressed.interpolate({ inputRange: [0, 1], outputRange: [1, scaleTo] }) },
+          ],
+        },
+      ]}
+    >
+      {children}
+    </AnimatedPressable>
+  );
+}
 
 export function PrimaryButton({
   label,
@@ -29,24 +89,22 @@ export function PrimaryButton({
 }) {
   const busy = loading || disabled;
   return (
-    <Pressable
+    <PressableScale
       accessibilityRole="button"
       accessibilityState={{ disabled: busy, busy: loading }}
       onPress={onPress}
       disabled={busy}
-      style={({ pressed }) => [
-        styles.primary,
-        pressed && !busy && { opacity: 0.85 },
-        busy && { opacity: 0.5 },
-        style,
-      ]}
+      style={[styles.primary, style]}
     >
-      {loading ? (
-        <ActivityIndicator color={colors.accentInk} />
-      ) : (
-        <Text style={styles.primaryLabel}>{label}</Text>
-      )}
-    </Pressable>
+      {/* Dimming lives on an inner layer: the press animation owns the outer opacity. */}
+      <View style={[styles.buttonContent, busy && { opacity: 0.5 }]}>
+        {loading ? (
+          <ActivityIndicator color={colors.accentInk} />
+        ) : (
+          <Text style={styles.primaryLabel}>{label}</Text>
+        )}
+      </View>
+    </PressableScale>
   );
 }
 
@@ -60,13 +118,49 @@ export function SecondaryButton({
   style?: StyleProp<ViewStyle>;
 }) {
   return (
-    <Pressable
+    <PressableScale
       accessibilityRole="button"
       onPress={onPress}
-      style={({ pressed }) => [styles.secondary, pressed && { opacity: 0.8 }, style]}
+      style={[styles.secondary, style]}
     >
       <Text style={styles.secondaryLabel}>{label}</Text>
-    </Pressable>
+    </PressableScale>
+  );
+}
+
+/** Round control that floats over photography: camera chrome, photo headers. */
+export function IconButton({
+  icon,
+  label,
+  onPress,
+  disabled,
+  size = 44,
+  style,
+}: {
+  icon: ComponentProps<typeof Ionicons>['name'];
+  /** Read by screen readers; the icon alone says nothing. */
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  size?: number;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return (
+    <PressableScale
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={8}
+      scaleTo={0.9}
+      onPress={onPress}
+      disabled={disabled}
+      style={[
+        styles.iconButtonRound,
+        { width: size, height: size, borderRadius: size / 2 },
+        style,
+      ]}
+    >
+      <Ionicons name={icon} size={Math.round(size * 0.5)} color={colors.ink} />
+    </PressableScale>
   );
 }
 
@@ -86,15 +180,16 @@ export function TopBar({
     <View style={[styles.topBar, { paddingTop: insets.top + spacing.sm }]}>
       <View style={styles.topBarSide}>
         {showBack ? (
-          <Pressable
+          <PressableScale
             accessibilityRole="button"
             accessibilityLabel="Go back"
             hitSlop={12}
+            scaleTo={0.9}
             onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-            style={({ pressed }) => [styles.iconButton, pressed && { opacity: 0.6 }]}
+            style={styles.iconButton}
           >
             <Ionicons name="chevron-back" size={26} color={colors.ink} />
-          </Pressable>
+          </PressableScale>
         ) : null}
       </View>
       {title ? (
@@ -109,40 +204,56 @@ export function TopBar({
   );
 }
 
-export function SectionHeading({ children }: { children: ReactNode }) {
-  return <Text style={styles.sectionHeading}>{children}</Text>;
+/** Small-caps section label. */
+export function Eyebrow({
+  children,
+  style,
+}: {
+  children: ReactNode;
+  style?: StyleProp<TextStyle>;
+}) {
+  return (
+    <Text accessibilityRole="header" style={[styles.eyebrow, style]}>
+      {children}
+    </Text>
+  );
 }
 
 const styles = StyleSheet.create({
   primary: {
     backgroundColor: colors.accent,
     borderRadius: radius.md,
-    minHeight: 52,
-    alignItems: 'center',
+    minHeight: 56,
     justifyContent: 'center',
     paddingHorizontal: spacing.xl,
   },
+  buttonContent: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   primaryLabel: {
     color: colors.accentInk,
-    fontSize: 16,
+    fontSize: 17,
     lineHeight: 22,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   secondary: {
     backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     borderRadius: radius.md,
-    minHeight: 52,
+    minHeight: 56,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.xl,
   },
   secondaryLabel: {
     color: colors.ink,
-    fontSize: 16,
+    fontSize: 17,
     lineHeight: 22,
     fontWeight: '600',
+    letterSpacing: -0.2,
   },
   iconButton: {
     width: 44,
@@ -150,6 +261,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginHorizontal: -10,
+  },
+  iconButtonRound: {
+    backgroundColor: colors.scrim,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   topBar: {
     flexDirection: 'row',
@@ -169,10 +285,8 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     flex: 1,
   },
-  sectionHeading: {
-    ...type.label,
-    fontWeight: '600',
-    color: colors.ink,
-    marginBottom: spacing.sm,
+  eyebrow: {
+    ...type.eyebrow,
+    color: colors.inkMuted,
   },
 });

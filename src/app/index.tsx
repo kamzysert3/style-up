@@ -7,7 +7,6 @@ import { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,7 +15,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { PrimaryButton, SecondaryButton } from '@/components/ui';
+import {
+  Eyebrow,
+  IconButton,
+  PressableScale,
+  PrimaryButton,
+  SecondaryButton,
+} from '@/components/ui';
+import { haptic } from '@/lib/haptics';
 import { insertOutfit } from '@/lib/db';
 import { deletePhoto, preparePhoto, type PreparedPhoto } from '@/lib/image';
 import { DEFAULT_OCCASION, OCCASIONS, type Occasion } from '@/lib/occasion';
@@ -54,6 +60,7 @@ export default function CaptureScreen() {
   }
 
   async function capture() {
+    haptic.shutter(); // on the press itself, in step with the button sinking
     try {
       const picture = await cameraRef.current?.takePictureAsync({ quality: 0.9 });
       if (picture?.uri) await toPreview(picture.uri);
@@ -88,7 +95,7 @@ export default function CaptureScreen() {
       setPhoto(null);
       setPhase('camera');
       // push, not replace: the camera stays underneath so back returns to it.
-      router.push({ pathname: '/score', params: { id: String(id) } });
+      router.push({ pathname: '/score', params: { id: String(id), fresh: '1' } });
     } catch (err) {
       if (err instanceof ScoringError) {
         setErrorMsg(err.message);
@@ -97,6 +104,7 @@ export default function CaptureScreen() {
         setErrorMsg(err instanceof Error ? err.message : 'Scoring failed.');
         setErrorNeedsSettings(false);
       }
+      haptic.error();
       setPhase('error');
     }
   }
@@ -192,7 +200,7 @@ export default function CaptureScreen() {
           ) : (
             <>
               <View style={styles.occasionBlock}>
-                <Text style={styles.occasionHeading}>Dressing for</Text>
+                <Eyebrow>Dressing for</Eyebrow>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -203,23 +211,28 @@ export default function CaptureScreen() {
                   {OCCASIONS.map(({ id, label }) => {
                     const selected = id === occasion;
                     return (
-                      <Pressable
+                      <PressableScale
                         key={id}
                         accessibilityRole="radio"
                         accessibilityState={{ selected, disabled: scoring }}
                         disabled={scoring}
-                        onPress={() => setOccasion(id)}
-                        style={({ pressed }) => [
-                          styles.chip,
-                          selected && styles.chipSelected,
-                          pressed && { opacity: 0.8 },
-                          scoring && { opacity: 0.5 },
-                        ]}
+                        scaleTo={0.94}
+                        onPress={() => {
+                          if (!selected) haptic.tick();
+                          setOccasion(id);
+                        }}
+                        style={[styles.chip, selected && styles.chipSelected]}
                       >
-                        <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            selected && styles.chipLabelSelected,
+                            scoring && { opacity: 0.5 },
+                          ]}
+                        >
                           {label}
                         </Text>
-                      </Pressable>
+                      </PressableScale>
                     );
                   })}
                 </ScrollView>
@@ -271,24 +284,12 @@ export default function CaptureScreen() {
       <View style={[styles.cameraTop, { paddingTop: insets.top + spacing.sm }]}>
         <Text style={styles.wordmark}>StyleUp</Text>
         <View style={styles.cameraTopActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="History"
-            hitSlop={8}
-            onPress={() => router.push('/history')}
-            style={({ pressed }) => [styles.roundButton, pressed && { opacity: 0.6 }]}
-          >
-            <Ionicons name="time-outline" size={22} color={colors.ink} />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Settings"
-            hitSlop={8}
+          <IconButton icon="time-outline" label="History" onPress={() => router.push('/history')} />
+          <IconButton
+            icon="settings-outline"
+            label="Settings"
             onPress={() => router.push('/settings')}
-            style={({ pressed }) => [styles.roundButton, pressed && { opacity: 0.6 }]}
-          >
-            <Ionicons name="settings-outline" size={22} color={colors.ink} />
-          </Pressable>
+          />
         </View>
       </View>
 
@@ -305,41 +306,42 @@ export default function CaptureScreen() {
 
       {/* bottom controls */}
       <View style={[styles.cameraControls, { paddingBottom: insets.bottom + spacing.xl }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Pick from gallery"
-          hitSlop={8}
+        <IconButton
+          icon="images-outline"
+          label="Pick from gallery"
+          size={52}
           onPress={() => void pickFromGallery()}
           disabled={phase === 'preparing'}
-          style={({ pressed }) => [styles.sideControl, pressed && { opacity: 0.6 }]}
-        >
-          <Ionicons name="images-outline" size={26} color={colors.ink} />
-        </Pressable>
+        />
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Take photo"
-          onPress={() => void capture()}
-          disabled={phase === 'preparing' || !cameraReady}
-          style={({ pressed }) => [
+        {/* The ring stays put and the core sinks, like a physical shutter button. */}
+        <View
+          style={[
             styles.shutterRing,
-            pressed && { opacity: 0.7 },
             (!cameraReady || phase === 'preparing') && { opacity: 0.4 },
           ]}
         >
-          <View style={styles.shutterCore} />
-        </Pressable>
+          <PressableScale
+            accessibilityRole="button"
+            accessibilityLabel="Take photo"
+            hitSlop={12}
+            scaleTo={0.86}
+            onPress={() => void capture()}
+            disabled={phase === 'preparing' || !cameraReady}
+            style={styles.shutterCore}
+          />
+        </View>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Flip camera"
-          hitSlop={8}
-          onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))}
+        <IconButton
+          icon="camera-reverse-outline"
+          label="Flip camera"
+          size={52}
+          onPress={() => {
+            haptic.tick();
+            setFacing((f) => (f === 'back' ? 'front' : 'back'));
+          }}
           disabled={phase === 'preparing'}
-          style={({ pressed }) => [styles.sideControl, pressed && { opacity: 0.6 }]}
-        >
-          <Ionicons name="camera-reverse-outline" size={26} color={colors.ink} />
-        </Pressable>
+        />
       </View>
     </View>
   );
@@ -374,21 +376,13 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.sm,
   },
   wordmark: {
-    fontSize: 20,
-    lineHeight: 26,
+    fontSize: 22,
+    lineHeight: 28,
     fontWeight: '800',
-    letterSpacing: -0.4,
+    letterSpacing: -0.8,
     color: colors.ink,
   },
   cameraTopActions: { flexDirection: 'row', gap: spacing.md },
-  roundButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.scrim,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
 
   hintPill: {
     position: 'absolute',
@@ -429,14 +423,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: spacing.xxxl,
     paddingTop: spacing.lg,
-  },
-  sideControl: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.scrim,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   shutterRing: {
     width: 76,
@@ -482,10 +468,6 @@ const styles = StyleSheet.create({
   previewRow: { flexDirection: 'row', gap: spacing.md },
 
   occasionBlock: { gap: spacing.sm },
-  occasionHeading: {
-    ...type.caption,
-    color: colors.inkMuted,
-  },
   // Bleed to the screen edges so chips scroll under the gutter instead of clipping at it.
   occasionScroll: { marginHorizontal: -spacing.xl },
   occasionRow: {
@@ -495,10 +477,10 @@ const styles = StyleSheet.create({
   chip: {
     minHeight: 44,
     justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
-    borderRadius: radius.md,
+    paddingHorizontal: spacing.lg + 2,
+    borderRadius: radius.pill,
     backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   chipSelected: {

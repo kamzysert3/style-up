@@ -30,27 +30,43 @@ export const spacing = {
 
 export const radius = {
   sm: 8,
-  md: 12,
-  lg: 14,
+  md: 14,
+  lg: 20,
+  pill: 999,
 } as const;
 
+/**
+ * Tracking is set per size, never globally: large type is tightened (letters
+ * read too far apart as they grow), small type is opened up for legibility.
+ * Leading runs the other way: tight on display sizes, looser on body copy.
+ */
 export const type = {
-  caption: { fontSize: 12, lineHeight: 16 },
-  label: { fontSize: 14, lineHeight: 19 },
-  body: { fontSize: 16, lineHeight: 23 },
-  bodyLg: { fontSize: 18, lineHeight: 26 },
-  title: { fontSize: 22, lineHeight: 28, fontWeight: '600' as const },
+  /** Small-caps section label. The editorial voice of the app. */
+  eyebrow: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '600' as const,
+    letterSpacing: 1.4,
+    textTransform: 'uppercase' as const,
+  },
+  caption: { fontSize: 12, lineHeight: 16, letterSpacing: 0.2 },
+  label: { fontSize: 14, lineHeight: 19, letterSpacing: 0.1 },
+  body: { fontSize: 16, lineHeight: 24 },
+  bodyLg: { fontSize: 19, lineHeight: 27, letterSpacing: -0.2 },
+  title: { fontSize: 22, lineHeight: 27, fontWeight: '600' as const, letterSpacing: -0.4 },
   screenTitle: {
-    fontSize: 30,
-    lineHeight: 36,
+    fontSize: 34,
+    lineHeight: 38,
     fontWeight: '700' as const,
-    letterSpacing: -0.6,
+    letterSpacing: -1,
   },
   score: {
-    fontSize: 96,
-    lineHeight: 104,
+    fontSize: 112,
+    lineHeight: 116,
     fontWeight: '800' as const,
-    letterSpacing: -4,
+    letterSpacing: -5,
+    // Fixed-width digits: the number doesn't jitter sideways as it counts up.
+    fontVariant: ['tabular-nums' as const],
   },
 } as const;
 

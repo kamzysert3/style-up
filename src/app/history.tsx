@@ -2,11 +2,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { PrimaryButton, TopBar } from '@/components/ui';
+import { PressableScale, PrimaryButton, TopBar } from '@/components/ui';
+import { haptic } from '@/lib/haptics';
 import { AGREEMENT_TOLERANCE, agreementStats, isAgreement } from '@/lib/calibration';
 import { deleteOutfit, listOutfits, type OutfitRecord } from '@/lib/db';
 import { colors, radius, spacing, type, scoreColor } from '@/theme';
@@ -96,15 +97,19 @@ export default function HistoryScreen() {
           }}
           showsVerticalScrollIndicator={false}
           renderItem={({ item }) => (
-            <Pressable
+            <PressableScale
               accessibilityRole="button"
               accessibilityLabel={
                 `Outfit scored ${item.score} out of 100` +
                 (item.userScore !== null ? `, your score ${item.userScore}` : '')
               }
               onPress={() => router.push({ pathname: '/score', params: { id: String(item.id) } })}
-              onLongPress={() => confirmDelete(item)}
-              style={({ pressed }) => [styles.tile, pressed && { opacity: 0.85 }]}
+              onLongPress={() => {
+                haptic.warning();
+                confirmDelete(item);
+              }}
+              scaleTo={0.96}
+              style={styles.tile}
             >
               <Image
                 source={{ uri: item.photoUri }}
@@ -127,7 +132,7 @@ export default function HistoryScreen() {
                   </Text>
                 ) : null}
               </View>
-            </Pressable>
+            </PressableScale>
           )}
         />
       ) : null}
@@ -157,7 +162,7 @@ const styles = StyleSheet.create({
   tile: {
     flex: 1,
     aspectRatio: 3 / 4,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     overflow: 'hidden',
     backgroundColor: colors.surface,
   },
@@ -167,9 +172,9 @@ const styles = StyleSheet.create({
     left: spacing.sm,
     bottom: spacing.sm,
     backgroundColor: colors.scrim,
-    borderRadius: radius.sm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 5,
     minWidth: 40,
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -184,6 +189,7 @@ const styles = StyleSheet.create({
   badgeText: {
     ...type.label,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
 
   empty: {

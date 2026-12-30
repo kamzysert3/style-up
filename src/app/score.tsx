@@ -1,28 +1,86 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
-  Pressable,
-  ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
-import { PrimaryButton, SecondaryButton, TopBar } from '@/components/ui';
+import {
+  Eyebrow,
+  IconButton,
+  PressableScale,
+  PrimaryButton,
+  SecondaryButton,
+  TopBar,
+} from '@/components/ui';
 import { AGREEMENT_TOLERANCE, isAgreement } from '@/lib/calibration';
 import { deleteOutfit, getOutfit, setUserScore, type OutfitRecord } from '@/lib/db';
+import { haptic } from '@/lib/haptics';
+import { easeOut, useReducedMotion } from '@/lib/motion';
 import { occasionLabel } from '@/lib/occasion';
 import { colors, radius, spacing, type, scoreBandLabel, scoreColor } from '@/theme';
 
 const STEPS = [-5, -1, 1, 5] as const;
+
+/**
+ * One section of a fresh result easing into place, in reading order, so the
+ * score lands first and the detail follows. Off (static) when the result is
+ * being revisited from history; a plain fade under Reduce Motion.
+ */
+function Reveal({
+  order,
+  active,
+  reduced,
+  style,
+  children,
+}: {
+  order: number;
+  active: boolean;
+  reduced: boolean;
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  const [t] = useState(() => new Animated.Value(active ? 0 : 1));
+
+  useEffect(() => {
+    if (!active) return;
+    Animated.timing(t, {
+      toValue: 1,
+      duration: reduced ? 200 : 520,
+      delay: reduced ? 0 : 140 + order * 70,
+      easing: easeOut,
+      useNativeDriver: true,
+    }).start();
+  }, [active, reduced, order, t]);
+
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity: t,
+          transform: reduced
+            ? []
+            : [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
 
 /**
  * Calibration input: the user's own 0-100 score for this outfit. Starts on the
@@ -40,6 +98,13 @@ function UserScoreSection({
   const [draft, setDraft] = useState(saved ?? modelScore);
   const dirty = draft !== saved;
 
+  const step = (amount: number) => {
+    const next = clampScore(draft + amount);
+    if (next === draft) return; // at 0 or 100: no tick for a press that did nothing
+    haptic.tick();
+    setDraft(next);
+  };
+
   let verdict = 'Not rated yet. Your number is what the scale gets calibrated against.';
   if (saved !== null) {
     const gap = Math.abs(modelScore - saved);
@@ -49,11 +114,11 @@ function UserScoreSection({
   }
 
   return (
-    <View style={styles.section}>
-      <Text style={styles.sectionHeading}>Your score</Text>
+    <>
+      <Eyebrow>Your score</Eyebrow>
       <View style={styles.stepperRow}>
-        {STEPS.slice(0, 2).map((step) => (
-          <StepButton key={step} step={step} onPress={() => setDraft((d) => clampScore(d + step))} />
+        {STEPS.slice(0, 2).map((amount) => (
+          <StepButton key={amount} step={amount} onPress={() => step(amount)} />
         ))}
         <Text
           style={[styles.draftValue, dirty && { color: colors.inkMuted }]}
@@ -61,27 +126,30 @@ function UserScoreSection({
         >
           {draft}
         </Text>
-        {STEPS.slice(2).map((step) => (
-          <StepButton key={step} step={step} onPress={() => setDraft((d) => clampScore(d + step))} />
+        {STEPS.slice(2).map((amount) => (
+          <StepButton key={amount} step={amount} onPress={() => step(amount)} />
         ))}
       </View>
       <Text style={styles.caption}>{verdict}</Text>
       {dirty ? (
         <SecondaryButton
           label={saved === null ? 'Save my score' : 'Update my score'}
-          onPress={() => void onSave(draft)}
+          onPress={() => {
+            haptic.success();
+            void onSave(draft);
+          }}
         />
       ) : (
-        <Pressable
+        <PressableScale
           accessibilityRole="button"
           hitSlop={12}
           onPress={() => void onSave(null)}
-          style={({ pressed }) => [styles.clearButton, pressed && { opacity: 0.6 }]}
+          style={styles.clearButton}
         >
           <Text style={styles.clearLabel}>Clear my score</Text>
-        </Pressable>
+        </PressableScale>
       )}
-    </View>
+    </>
   );
 }
 
@@ -92,14 +160,15 @@ function clampScore(value: number): number {
 function StepButton({ step, onPress }: { step: number; onPress: () => void }) {
   const amount = Math.abs(step);
   return (
-    <Pressable
+    <PressableScale
       accessibilityRole="button"
       accessibilityLabel={step < 0 ? `Lower by ${amount}` : `Raise by ${amount}`}
+      scaleTo={0.92}
       onPress={onPress}
-      style={({ pressed }) => [styles.stepButton, pressed && { opacity: 0.7 }]}
+      style={styles.stepButton}
     >
       <Text style={styles.stepLabel}>{step < 0 ? `−${amount}` : `+${amount}`}</Text>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -112,17 +181,26 @@ const SUBSCORE_LABELS: { key: keyof OutfitRecord['subscores']; label: string }[]
 ];
 
 export default function ScoreScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // `fresh` marks a score that was just produced: it gets the full reveal.
+  // Opening the same result from history shows it settled, without the show.
+  const { id, fresh: freshParam } = useLocalSearchParams<{ id: string; fresh?: string }>();
+  const fresh = freshParam === '1';
   const db = useSQLiteContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const reduced = useReducedMotion();
 
   const [record, setRecord] = useState<OutfitRecord | null>(null);
   const [missing, setMissing] = useState(false);
   const [progress] = useState(() => new Animated.Value(0));
+  const [scrollY] = useState(() => new Animated.Value(0));
+  // The number on screen while it counts up; null = show the final score.
+  const [counting, setCounting] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    let listener: string | null = null;
     (async () => {
       const parsedId = Number(id);
       const found = Number.isFinite(parsedId) ? await getOutfit(db, parsedId) : null;
@@ -132,26 +210,46 @@ export default function ScoreScreen() {
         return;
       }
       setRecord(found);
-      const reduced = await AccessibilityInfo.isReduceMotionEnabled();
+      const reduceMotion = await AccessibilityInfo.isReduceMotionEnabled();
       if (cancelled) return;
-      if (reduced) {
+      if (reduceMotion) {
         progress.setValue(1);
-      } else {
-        Animated.timing(progress, {
-          toValue: 1,
-          duration: 550,
-          easing: (t) => 1 - (1 - t) ** 3, // ease-out cubic
-          useNativeDriver: false,
-        }).start();
+        if (fresh) haptic.success();
+        return;
       }
+      if (fresh) {
+        setCounting(0);
+        listener = progress.addListener(({ value }) =>
+          setCounting(Math.round(found.score * value)),
+        );
+      }
+      Animated.timing(progress, {
+        toValue: 1,
+        duration: fresh ? 900 : 550,
+        delay: fresh ? 200 : 0,
+        easing: easeOut,
+        useNativeDriver: false, // drives bar widths and the counting number
+      }).start(({ finished }) => {
+        if (!finished || cancelled) return;
+        setCounting(null);
+        // The haptic lands on the frame the number does.
+        if (fresh) haptic.success();
+      });
     })();
     return () => {
       cancelled = true;
+      if (listener) progress.removeListener(listener);
     };
-  }, [id, db, progress]);
+  }, [id, db, progress, fresh]);
+
+  const goBack = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  }, [router]);
 
   const confirmDelete = useCallback(() => {
     if (!record) return;
+    haptic.warning();
     Alert.alert('Delete this score?', 'The photo and its score will be removed.', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -207,44 +305,66 @@ export default function ScoreScreen() {
     day: 'numeric',
   });
 
+  // The photo is the opening spread: most of the first screen, edge to edge,
+  // with just enough room left to see the score begin.
+  const heroHeight = Math.round(Math.min(window.height * 0.62, window.width * 1.4));
+  const [leadImprovement, ...otherImprovements] = record.improvements;
+
   return (
     <View style={styles.fill}>
-      <TopBar
-        showBack
-        right={
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Delete this score"
-            hitSlop={12}
-            onPress={confirmDelete}
-            style={({ pressed }) => [styles.deleteButton, pressed && { opacity: 0.6 }]}
-          >
-            <Ionicons name="trash-outline" size={22} color={colors.ink} />
-          </Pressable>
-        }
-      />
-      <ScrollView
-        contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xxl }}
+      <Animated.ScrollView
+        contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xxxl }}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+          useNativeDriver: true,
+        })}
       >
-        <Image
-          source={{ uri: record.photoUri }}
-          style={styles.photo}
-          contentFit="cover"
-          transition={150}
-        />
+        {/* Pulling down past the top stretches the photo instead of exposing a gap. */}
+        <Animated.View
+          style={{
+            height: heroHeight,
+            transform: [
+              {
+                translateY: scrollY.interpolate({
+                  inputRange: [-heroHeight, 0],
+                  outputRange: [-heroHeight / 2, 0],
+                  extrapolateRight: 'clamp',
+                }),
+              },
+              {
+                scale: scrollY.interpolate({
+                  inputRange: [-heroHeight, 0],
+                  outputRange: [2, 1],
+                  extrapolateRight: 'clamp',
+                }),
+              },
+            ],
+          }}
+        >
+          <Image
+            source={{ uri: record.photoUri }}
+            style={styles.photo}
+            contentFit="cover"
+            transition={200}
+          />
+        </Animated.View>
 
         {/* ---- the score: the hero ---- */}
-        <View style={styles.scoreBlock}>
+        <Reveal order={0} active={fresh} reduced={reduced} style={styles.scoreBlock}>
+          <Eyebrow>
+            {occasionLabel(record.occasion)} · {dateLabel}
+          </Eyebrow>
           <View style={styles.scoreRow}>
-            <Text style={[styles.scoreNumber, { color: scoreColor(record.score) }]}>
-              {record.score}
+            <Text
+              style={[styles.scoreNumber, { color: scoreColor(record.score) }]}
+              accessibilityLabel={`Score: ${record.score} out of 100`}
+            >
+              {counting ?? record.score}
             </Text>
             <View style={styles.scoreMeta}>
               <Text style={styles.scoreBand}>{scoreBandLabel(record.score)}</Text>
-              <Text style={styles.caption}>
-                out of 100 · {occasionLabel(record.occasion)} · {dateLabel}
-              </Text>
+              <Text style={styles.caption}>out of 100</Text>
             </View>
           </View>
           {record.summary ? <Text style={styles.summary}>{record.summary}</Text> : null}
@@ -256,10 +376,19 @@ export default function ScoreScreen() {
                 : ''}
             </Text>
           ) : null}
-        </View>
+        </Reveal>
+
+        {/* ---- the one next step ---- */}
+        {leadImprovement ? (
+          <Reveal order={1} active={fresh} reduced={reduced} style={styles.leadCard}>
+            <Eyebrow style={{ color: colors.accent }}>Start here</Eyebrow>
+            <Text style={styles.leadText}>{leadImprovement}</Text>
+          </Reveal>
+        ) : null}
 
         {/* ---- subscores ---- */}
-        <View style={styles.section}>
+        <Reveal order={2} active={fresh} reduced={reduced} style={styles.section}>
+          <Eyebrow>Breakdown</Eyebrow>
           {SUBSCORE_LABELS.map(({ key, label }) => {
             const value = record.subscores[key];
             return (
@@ -285,16 +414,16 @@ export default function ScoreScreen() {
               </View>
             );
           })}
-        </View>
+        </Reveal>
 
         {/* ---- strengths ---- */}
         {record.strengths.length > 0 ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionHeading}>What works</Text>
+          <Reveal order={3} active={fresh} reduced={reduced} style={styles.section}>
+            <Eyebrow>What works</Eyebrow>
             {record.strengths.map((item, i) => (
               <View key={i} style={styles.listItem}>
                 <Ionicons
-                  name="checkmark-circle"
+                  name="checkmark"
                   size={18}
                   color={colors.good}
                   style={styles.listIcon}
@@ -302,34 +431,34 @@ export default function ScoreScreen() {
                 <Text style={styles.listText}>{item}</Text>
               </View>
             ))}
-          </View>
+          </Reveal>
         ) : null}
 
-        {/* ---- improvements ---- */}
-        {record.improvements.length > 0 ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionHeading}>To improve it</Text>
-            {record.improvements.map((item, i) => (
+        {/* ---- the remaining improvements ---- */}
+        {otherImprovements.length > 0 ? (
+          <Reveal order={4} active={fresh} reduced={reduced} style={styles.section}>
+            <Eyebrow>Then</Eyebrow>
+            {otherImprovements.map((item, i) => (
               <View key={i} style={styles.listItem}>
-                <Text style={styles.improveNumber}>
-                  {String(i + 1).padStart(2, '0')}
-                </Text>
+                <Text style={styles.improveNumber}>{String(i + 2).padStart(2, '0')}</Text>
                 <Text style={styles.listText}>{item}</Text>
               </View>
             ))}
-          </View>
+          </Reveal>
         ) : null}
 
         {/* ---- calibration: the user's own score ---- */}
-        <UserScoreSection
-          key={record.id}
-          modelScore={record.score}
-          saved={record.userScore}
-          onSave={saveUserScore}
-        />
+        <Reveal order={5} active={fresh} reduced={reduced} style={styles.section}>
+          <UserScoreSection
+            key={record.id}
+            modelScore={record.score}
+            saved={record.userScore}
+            onSave={saveUserScore}
+          />
+        </Reveal>
 
         {/* ---- actions ---- */}
-        <View style={styles.actions}>
+        <Reveal order={6} active={fresh} reduced={reduced} style={styles.actions}>
           {/* dismissTo pops back to a screen already in the stack instead of piling on copies */}
           <PrimaryButton label="Shoot next outfit" onPress={() => router.dismissTo('/')} />
           <SecondaryButton
@@ -337,21 +466,23 @@ export default function ScoreScreen() {
             onPress={() => router.dismissTo('/history')}
             style={{ marginTop: spacing.md }}
           />
-        </View>
-      </ScrollView>
+        </Reveal>
+      </Animated.ScrollView>
+
+      {/* Chrome floats over the photo instead of taking a strip away from it. */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.floatingBar, { top: insets.top + spacing.sm }]}
+      >
+        <IconButton icon="chevron-back" label="Go back" onPress={goBack} />
+        <IconButton icon="trash-outline" label="Delete this score" onPress={confirmDelete} />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: colors.bg },
-  deleteButton: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: -10,
-  },
   centered: {
     flex: 1,
     alignItems: 'center',
@@ -360,26 +491,35 @@ const styles = StyleSheet.create({
   },
 
   photo: {
-    width: '100%',
-    height: 380,
+    flex: 1,
     backgroundColor: colors.surface,
+  },
+  floatingBar: {
+    position: 'absolute',
+    left: spacing.lg,
+    right: spacing.lg,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
   },
 
   scoreBlock: {
     paddingHorizontal: spacing.xl,
-    paddingTop: spacing.xl,
-    gap: spacing.md,
+    paddingTop: spacing.xxl,
+    gap: spacing.sm,
   },
   scoreRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: spacing.lg,
+    // Pull the oversized numeral back to the text margin; its side bearing
+    // otherwise makes it look indented against the lines around it.
+    marginLeft: -4,
   },
   scoreNumber: {
     ...type.score,
   },
   scoreMeta: {
-    paddingBottom: spacing.md,
+    paddingBottom: 20,
     gap: 2,
   },
   scoreBand: {
@@ -397,20 +537,35 @@ const styles = StyleSheet.create({
   provenance: {
     ...type.caption,
     color: colors.inkMuted,
+    marginTop: spacing.xs,
   },
 
-  section: {
-    paddingHorizontal: spacing.xl,
-    paddingTop: spacing.xxl,
-    gap: spacing.md,
+  leadCard: {
+    marginHorizontal: spacing.xl,
+    marginTop: spacing.xxl,
+    padding: spacing.xl,
+    gap: spacing.sm,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
-  sectionHeading: {
-    ...type.label,
-    fontWeight: '600',
+  leadText: {
+    ...type.bodyLg,
     color: colors.ink,
   },
 
-  barRow: { gap: 6 },
+  // Sections are separated by a hairline and air, not boxes.
+  section: {
+    marginHorizontal: spacing.xl,
+    marginTop: spacing.xxxl,
+    paddingTop: spacing.xl,
+    gap: spacing.lg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+
+  barRow: { gap: spacing.sm },
   barLabelRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -424,30 +579,31 @@ const styles = StyleSheet.create({
     ...type.label,
     fontWeight: '700',
     color: colors.ink,
+    fontVariant: ['tabular-nums'],
   },
   barTrack: {
-    height: 6,
-    borderRadius: 3,
+    height: 4,
+    borderRadius: 2,
     backgroundColor: colors.surfaceAlt,
     overflow: 'hidden',
   },
   barFill: {
     height: '100%',
-    borderRadius: 3,
+    borderRadius: 2,
   },
 
   listItem: {
     flexDirection: 'row',
-    gap: spacing.sm,
-    paddingRight: spacing.sm,
+    gap: spacing.md,
   },
-  listIcon: { marginTop: 2 },
+  listIcon: { marginTop: 3 },
   improveNumber: {
     ...type.label,
     fontWeight: '700',
     color: colors.accent,
-    width: 24,
-    marginTop: 2,
+    width: 18,
+    marginTop: 3,
+    fontVariant: ['tabular-nums'],
   },
   listText: {
     ...type.body,
@@ -462,11 +618,11 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   stepButton: {
-    width: 52,
+    width: 56,
     height: 48,
     borderRadius: radius.md,
     backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
@@ -475,14 +631,15 @@ const styles = StyleSheet.create({
     ...type.body,
     fontWeight: '600',
     color: colors.ink,
+    fontVariant: ['tabular-nums'],
   },
   draftValue: {
     flex: 1,
     textAlign: 'center',
-    fontSize: 40,
-    lineHeight: 48,
+    fontSize: 44,
+    lineHeight: 50,
     fontWeight: '800',
-    letterSpacing: -1,
+    letterSpacing: -1.5,
     color: colors.ink,
     fontVariant: ['tabular-nums'],
   },
@@ -499,6 +656,6 @@ const styles = StyleSheet.create({
 
   actions: {
     paddingHorizontal: spacing.xl,
-    paddingTop: spacing.xxxl,
+    paddingTop: spacing.xxxl + spacing.sm,
   },
 });
