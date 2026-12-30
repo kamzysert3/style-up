@@ -6,6 +6,12 @@ import { Platform } from 'react-native';
 const MAX_EDGE = 1024;
 const JPEG_QUALITY = 0.7;
 
+/**
+ * Each kind of photo has its own folder, because startup cleanup deletes
+ * whatever a folder's own table doesn't reference.
+ */
+export type PhotoFolder = 'outfits' | 'wardrobe';
+
 export interface PreparedPhoto {
   /** Permanent on-device URI kept for history. */
   displayUri: string;
@@ -34,13 +40,12 @@ async function blobUriToBase64(uri: string): Promise<string> {
 
 /**
  * Shrink to <=1024px on the longest edge, compress to JPEG, persist a permanent
- * copy under documents/outfits/, and return base64 for scoring.
+ * copy under documents/<folder>/, and return base64 for the proxy.
  */
-export async function preparePhoto(uri: string): Promise<PreparedPhoto> {
+export async function preparePhoto(uri: string, folder: PhotoFolder): Promise<PreparedPhoto> {
   if (Platform.OS === 'web') {
     // No File API on web — keep the in-memory URI and decode when needed.
-    const base64 = uri.startsWith('data:') ? dataUriToBase64(uri) : await blobUriToBase64(uri);
-    return { displayUri: uri, base64 };
+    return { displayUri: uri, base64: await readPhotoBase64(uri) };
   }
 
   // Render once to learn the real (orientation-applied) size, then shrink the
@@ -55,7 +60,7 @@ export async function preparePhoto(uri: string): Promise<PreparedPhoto> {
   }
   const saved = await rendered.saveAsync({ compress: JPEG_QUALITY, format: SaveFormat.JPEG });
 
-  const dir = outfitsDir();
+  const dir = photoDir(folder);
   if (!dir.exists) dir.create({ intermediates: true });
 
   const dest = new File(dir, `${Date.now()}.jpg`);
@@ -71,8 +76,16 @@ export async function preparePhoto(uri: string): Promise<PreparedPhoto> {
   return { displayUri: dest.uri, base64: await dest.base64() };
 }
 
-function outfitsDir(): Directory {
-  return new Directory(Paths.document, 'outfits');
+/** Base64 of an already prepared photo, for asking about it again later. */
+export async function readPhotoBase64(uri: string): Promise<string> {
+  if (Platform.OS === 'web') {
+    return uri.startsWith('data:') ? dataUriToBase64(uri) : await blobUriToBase64(uri);
+  }
+  return await new File(uri).base64();
+}
+
+function photoDir(folder: PhotoFolder): Directory {
+  return new Directory(Paths.document, folder);
 }
 
 function baseName(uri: string): string {
@@ -84,16 +97,16 @@ function baseName(uri: string): string {
  * (iOS changes it on every update or reinstall), so the saved absolute URI is
  * only trusted for its file name.
  */
-export function resolvePhotoUri(storedUri: string): string {
+export function resolvePhotoUri(storedUri: string, folder: PhotoFolder): string {
   if (Platform.OS === 'web') return storedUri;
-  return new File(outfitsDir(), baseName(storedUri)).uri;
+  return new File(photoDir(folder), baseName(storedUri)).uri;
 }
 
 /** Delete a persisted photo. Never throws: a leftover file must not block the UI. */
-export function deletePhoto(storedUri: string): void {
+export function deletePhoto(storedUri: string, folder: PhotoFolder): void {
   if (Platform.OS === 'web') return;
   try {
-    const file = new File(outfitsDir(), baseName(storedUri));
+    const file = new File(photoDir(folder), baseName(storedUri));
     if (file.exists) file.delete();
   } catch {
     // swept up by pruneOrphanPhotos on the next launch
@@ -101,14 +114,14 @@ export function deletePhoto(storedUri: string): void {
 }
 
 /**
- * Delete photos no history row points at: shots that were abandoned when the
+ * Delete photos no saved row points at: shots that were abandoned when the
  * app was closed mid-preview, and leftovers from before deletes removed files.
  * Run only at startup, before any new photo can be waiting in the preview.
  */
-export function pruneOrphanPhotos(referencedUris: string[]): void {
+export function pruneOrphanPhotos(referencedUris: string[], folder: PhotoFolder): void {
   if (Platform.OS === 'web') return;
   try {
-    const dir = outfitsDir();
+    const dir = photoDir(folder);
     if (!dir.exists) return;
     const keep = new Set(referencedUris.map(baseName));
     for (const entry of dir.list()) {

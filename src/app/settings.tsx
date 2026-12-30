@@ -80,7 +80,7 @@ export default function SettingsScreen() {
               setToken(next);
               setStatus({ kind: 'idle' });
             }}
-            placeholder="Access token (only if the server sets PROXY_TOKEN)"
+            placeholder="Access token (the server's PROXY_TOKEN)"
             placeholderTextColor={colors.inkMuted}
             accessibilityLabel="Access token"
             autoCapitalize="none"
@@ -120,7 +120,8 @@ export default function SettingsScreen() {
           <Text style={styles.sectionHeading}>About</Text>
           <Text style={styles.help}>
             StyleUp scores one outfit at a time, on demand. Scores and photos stay on this
-            device — the photo is sent only to your proxy, for scoring.
+            device — a photo is sent only to your proxy, to score an outfit or read a wardrobe item.
+            Wardrobe advice sends your outfit photo and item descriptions, not item photos.
           </Text>
         </View>
       </ScrollView>

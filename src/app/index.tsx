@@ -2,12 +2,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -16,17 +15,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
 import {
+  ChipRow,
   Eyebrow,
   IconButton,
   PressableScale,
   PrimaryButton,
   SecondaryButton,
 } from '@/components/ui';
+import { describeError } from '@/lib/api';
 import { haptic } from '@/lib/haptics';
 import { insertOutfit } from '@/lib/db';
 import { deletePhoto, preparePhoto, type PreparedPhoto } from '@/lib/image';
 import { DEFAULT_OCCASION, OCCASIONS, type Occasion } from '@/lib/occasion';
-import { requestScore, ScoringError } from '@/lib/scoring';
+import { requestScore } from '@/lib/scoring';
 import { colors, radius, spacing, type } from '@/theme';
 
 type Phase = 'camera' | 'preparing' | 'preview' | 'scoring' | 'error';
@@ -38,6 +39,8 @@ export default function CaptureScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const focused = useIsFocused();
+  useFocusEffect(useCallback(() => () => setCameraReady(false), []));
 
   const [phase, setPhase] = useState<Phase>('camera');
   const [facing, setFacing] = useState<'back' | 'front'>('back');
@@ -50,7 +53,7 @@ export default function CaptureScreen() {
   async function toPreview(uri: string) {
     setPhase('preparing');
     try {
-      setPhoto(await preparePhoto(uri));
+      setPhoto(await preparePhoto(uri, 'outfits'));
       setPhase('preview');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not prepare the photo.');
@@ -97,20 +100,16 @@ export default function CaptureScreen() {
       // push, not replace: the camera stays underneath so back returns to it.
       router.push({ pathname: '/score', params: { id: String(id), fresh: '1' } });
     } catch (err) {
-      if (err instanceof ScoringError) {
-        setErrorMsg(err.message);
-        setErrorNeedsSettings(err.kind === 'network');
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : 'Scoring failed.');
-        setErrorNeedsSettings(false);
-      }
+      const { message, needsSettings } = describeError(err, 'Scoring failed.');
+      setErrorMsg(message);
+      setErrorNeedsSettings(needsSettings);
       haptic.error();
       setPhase('error');
     }
   }
 
   function retake() {
-    if (photo) deletePhoto(photo.displayUri); // never scored, so nothing else points at it
+    if (photo) deletePhoto(photo.displayUri, 'outfits'); // never scored, so nothing else points at it
     setPhoto(null);
     setPhase('camera');
   }
@@ -122,7 +121,7 @@ export default function CaptureScreen() {
       if (phase === 'camera') return; // nothing to step back to: let back exit
       const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
         if (phase === 'preview' || phase === 'error') {
-          if (photo) deletePhoto(photo.displayUri);
+          if (photo) deletePhoto(photo.displayUri, 'outfits');
           setPhoto(null);
           setPhase('camera');
         }
@@ -183,7 +182,7 @@ export default function CaptureScreen() {
               </Text>
               <PrimaryButton
                 label="Try again"
-                onPress={() => setPhase('preview')}
+                onPress={() => void score()}
                 style={{ alignSelf: 'stretch' }}
               />
               <View style={styles.previewRow}>
@@ -201,41 +200,13 @@ export default function CaptureScreen() {
             <>
               <View style={styles.occasionBlock}>
                 <Eyebrow>Dressing for</Eyebrow>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  accessibilityRole="radiogroup"
-                  style={styles.occasionScroll}
-                  contentContainerStyle={styles.occasionRow}
-                >
-                  {OCCASIONS.map(({ id, label }) => {
-                    const selected = id === occasion;
-                    return (
-                      <PressableScale
-                        key={id}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected, disabled: scoring }}
-                        disabled={scoring}
-                        scaleTo={0.94}
-                        onPress={() => {
-                          if (!selected) haptic.tick();
-                          setOccasion(id);
-                        }}
-                        style={[styles.chip, selected && styles.chipSelected]}
-                      >
-                        <Text
-                          style={[
-                            styles.chipLabel,
-                            selected && styles.chipLabelSelected,
-                            scoring && { opacity: 0.5 },
-                          ]}
-                        >
-                          {label}
-                        </Text>
-                      </PressableScale>
-                    );
-                  })}
-                </ScrollView>
+                <ChipRow
+                  label="Dressing for"
+                  options={OCCASIONS}
+                  value={occasion}
+                  onChange={setOccasion}
+                  disabled={scoring}
+                />
               </View>
               <PrimaryButton
                 label="Score this outfit"
@@ -273,17 +244,26 @@ export default function CaptureScreen() {
   /* ---------- camera ---------- */
   return (
     <View style={styles.fill}>
-      <CameraView
-        ref={cameraRef}
-        style={StyleSheet.absoluteFill}
-        facing={facing}
-        onCameraReady={() => setCameraReady(true)}
-      />
+      {/* Released while another screen is on top: adding a wardrobe item opens the
+          system camera, and only one of them can hold the hardware. */}
+      {focused ? (
+        <CameraView
+          ref={cameraRef}
+          style={StyleSheet.absoluteFill}
+          facing={facing}
+          onCameraReady={() => setCameraReady(true)}
+        />
+      ) : null}
 
       {/* top overlay: wordmark + destinations */}
       <View style={[styles.cameraTop, { paddingTop: insets.top + spacing.sm }]}>
         <Text style={styles.wordmark}>StyleUp</Text>
         <View style={styles.cameraTopActions}>
+          <IconButton
+            icon="shirt-outline"
+            label="Wardrobe"
+            onPress={() => router.push('/wardrobe')}
+          />
           <IconButton icon="time-outline" label="History" onPress={() => router.push('/history')} />
           <IconButton
             icon="settings-outline"
@@ -468,32 +448,6 @@ const styles = StyleSheet.create({
   previewRow: { flexDirection: 'row', gap: spacing.md },
 
   occasionBlock: { gap: spacing.sm },
-  // Bleed to the screen edges so chips scroll under the gutter instead of clipping at it.
-  occasionScroll: { marginHorizontal: -spacing.xl },
-  occasionRow: {
-    paddingHorizontal: spacing.xl,
-    gap: spacing.sm,
-  },
-  chip: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.lg + 2,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  chipSelected: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-  },
-  chipLabel: {
-    ...type.label,
-    fontWeight: '600',
-    color: colors.ink,
-  },
-  chipLabelSelected: { color: colors.accentInk },
-
   errorText: {
     ...type.body,
     color: colors.bad,

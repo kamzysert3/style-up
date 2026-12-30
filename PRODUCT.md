@@ -14,7 +14,9 @@ The developer, using it privately on their phone — usually in front of a mirro
 
 ## Product Purpose
 
-StyleUp takes a photo of what you're wearing and returns an honest 0-100 score with specific, garment-level feedback and one concrete swap that would improve it. Success for M1 is calibration: the user agrees with (or is within ±5 of) the score on at least 16 of 20 real outfits. If the score isn't trusted, nothing downstream (swaps, wardrobe, try-on) matters.
+StyleUp takes a photo of what you're wearing and returns an honest 0-100 score with specific, garment-level feedback and one concrete swap that would improve it. Success for M1 is calibration: the user agrees with (or is within ±5 of) the score on at least 16 of 20 real outfits. If the score isn't trusted, nothing downstream matters.
+
+On top of the score sits the wardrobe: photograph what you own, get swaps from it, whole outfits, and at most one honest suggestion of something to buy. Traditional clothing is judged by its own tradition's standards, never by Western tailoring rules.
 
 ## Positioning
 

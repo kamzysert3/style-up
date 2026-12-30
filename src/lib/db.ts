@@ -3,6 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { deletePhoto, pruneOrphanPhotos, resolvePhotoUri } from './image';
 import { DEFAULT_OCCASION, isOccasion, type Occasion } from './occasion';
 import type { ScoreResult } from './scoring';
+import type { Recommendation } from './wardrobe';
 
 export interface OutfitRecord extends Omit<ScoreResult, 'model' | 'fallback'> {
   id: number;
@@ -16,6 +17,8 @@ export interface OutfitRecord extends Omit<ScoreResult, 'model' | 'fallback'> {
   occasion: Occasion;
   /** True when a fallback model produced the score. */
   fallback: boolean;
+  /** Saved wardrobe advice; null until the user asks for it. */
+  recommendation: Recommendation | null;
 }
 
 const DB_VERSION = 1;
@@ -55,6 +58,32 @@ export async function migrateDb(db: SQLiteDatabase): Promise<void> {
     await db.execAsync('ALTER TABLE outfits ADD COLUMN is_fallback INTEGER NOT NULL DEFAULT 0');
   }
 
+  if (!columns.some((c) => c.name === 'recommendation')) {
+    await db.execAsync('ALTER TABLE outfits ADD COLUMN recommendation TEXT');
+  }
+
+  // AUTOINCREMENT matters: saved recommendations point at item ids, so a
+  // deleted item's id must never be handed to a new one.
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS wardrobe_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      photo_uri TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      color TEXT NOT NULL,
+      pattern TEXT NOT NULL,
+      formality TEXT NOT NULL,
+      tradition TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS wears (
+      item_id INTEGER NOT NULL,
+      day TEXT NOT NULL,
+      worn_at INTEGER NOT NULL,
+      PRIMARY KEY (item_id, day)
+    );
+  `);
+
   if (current < DB_VERSION) {
     await db.execAsync(`PRAGMA user_version = ${DB_VERSION}`);
   }
@@ -64,7 +93,11 @@ export async function migrateDb(db: SQLiteDatabase): Promise<void> {
   if (!prunedThisLaunch) {
     prunedThisLaunch = true;
     const photos = await db.getAllAsync<{ photo_uri: string }>('SELECT photo_uri FROM outfits');
-    pruneOrphanPhotos(photos.map((p) => p.photo_uri));
+    pruneOrphanPhotos(photos.map((p) => p.photo_uri), 'outfits');
+    const items = await db.getAllAsync<{ photo_uri: string }>(
+      'SELECT photo_uri FROM wardrobe_items',
+    );
+    pruneOrphanPhotos(items.map((p) => p.photo_uri), 'wardrobe');
   }
 }
 
@@ -83,6 +116,7 @@ interface Row {
   user_score: number | null;
   occasion: string | null;
   is_fallback: number;
+  recommendation: string | null;
 }
 
 function parseJsonArray(raw: string): string[] {
@@ -110,10 +144,20 @@ function parseJsonSubscores(raw: string): ScoreResult['subscores'] {
   }
 }
 
+function parseRecommendation(raw: string | null): Recommendation | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Recommendation;
+    return Array.isArray(parsed?.swaps) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function rowToRecord(row: Row): OutfitRecord {
   return {
     id: row.id,
-    photoUri: resolvePhotoUri(row.photo_uri),
+    photoUri: resolvePhotoUri(row.photo_uri, 'outfits'),
     score: row.score,
     subscores: parseJsonSubscores(row.subscores),
     strengths: parseJsonArray(row.strengths),
@@ -124,6 +168,7 @@ function rowToRecord(row: Row): OutfitRecord {
     userScore: row.user_score ?? null,
     occasion: isOccasion(row.occasion) ? row.occasion : DEFAULT_OCCASION,
     fallback: row.is_fallback === 1,
+    recommendation: parseRecommendation(row.recommendation),
   };
 }
 
@@ -135,6 +180,18 @@ export async function setUserScore(
 ): Promise<void> {
   const value = userScore === null ? null : Math.max(0, Math.min(100, Math.round(userScore)));
   await db.runAsync('UPDATE outfits SET user_score = ? WHERE id = ?', value, id);
+}
+
+export async function saveRecommendation(
+  db: SQLiteDatabase,
+  id: number,
+  recommendation: Recommendation,
+): Promise<void> {
+  await db.runAsync(
+    'UPDATE outfits SET recommendation = ? WHERE id = ?',
+    JSON.stringify(recommendation),
+    id,
+  );
 }
 
 export async function insertOutfit(
@@ -177,5 +234,5 @@ export async function deleteOutfit(db: SQLiteDatabase, id: number): Promise<void
     id,
   );
   await db.runAsync('DELETE FROM outfits WHERE id = ?', id);
-  if (row) deletePhoto(row.photo_uri);
+  if (row) deletePhoto(row.photo_uri, 'outfits');
 }

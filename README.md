@@ -3,8 +3,9 @@
 Snap a photo of your outfit, get an honest 0–100 score with specific, garment-level feedback
 and one concrete swap that would improve it.
 
-This is **Milestone 1: outfit scoring only**. No wardrobe scanning, no swaps, no try-on yet —
-those wait until the score itself is trusted. See `PRODUCT.md` for the product framing and
+Photograph the clothes you own and it also suggests swaps from your **wardrobe**, picks whole
+outfits (**Dress me**) and names at most one piece worth buying. Traditional clothing is judged by
+its own standards. No virtual try-on yet. See `PRODUCT.md` for the product framing and
 `.opencode/plan/m1-outfit-scoring.md` in the second-brain vault for the full plan.
 
 ## Architecture
@@ -12,8 +13,18 @@ those wait until the score itself is trusted. See `PRODUCT.md` for the product f
 ```
 Expo app (phone)  ──POST /score {image: base64}──▶  local / Cloudflare proxy  ──▶  Gemini (vision)
   │                                                    (holds GEMINI_API_KEY)
-  └── photo + score stored on-device (expo-sqlite)
+  └── photos, scores and wardrobe stored on-device (expo-sqlite)
 ```
+
+| Endpoint | Sends | Returns |
+| --- | --- | --- |
+| `/score` | outfit photo, occasion | score and feedback |
+| `/tag` | one item's photo | suggested name, category, color, pattern, formality, tradition |
+| `/recommend` | outfit photo, occasion, item descriptions | up to 3 swaps from your items, at most 1 piece to buy |
+| `/dress` | occasion, item descriptions | one outfit from your items |
+
+Each costs one Gemini call, and `/recommend` and `/dress` only run when tapped. Item photos are
+sent once, to `/tag`; after that only the descriptions travel.
 
 - The **API key lives only in the proxy**, never in the app bundle.
 - The **photo never leaves your proxy → Gemini path**; scores and photos stay on the device.
@@ -49,16 +60,16 @@ median run (three times the quota). A response with a missing or out-of-range sc
 patched up with a default: the proxy retries that model once, moves to the next, and otherwise
 returns an error.
 
-**Access token.** Set `PROXY_TOKEN` in `.env` and `/score` only answers requests that carry it
-(`Authorization: Bearer …`); enter the same value in the app under **Settings**. Leave it unset
-only while the proxy is reachable from your own LAN and nowhere else. It is required before
-any public deploy, or anyone with the URL can spend your Gemini quota.
+**Access token.** Set `PROXY_TOKEN` in `.env`; every endpoint that spends quota only answers
+requests that carry it (`Authorization: Bearer …`). Enter the same value in the app under
+**Settings**. Without it the proxy refuses everything, unless you set `PROXY_ALLOW_OPEN=1`, which
+is only for a proxy reachable from your own LAN and nowhere else.
 
 A photo with no outfit in it is refused (`422`) rather than scored as 0.
 
 The free tier's newest Flash models are heavily contested, so `/score` **hedges** across the
 chain: the primary starts, and if it hasn't answered within `GEMINI_HEDGE_MS` — or fails
-outright (503/429) — the next model is launched alongside it. The first valid score wins and
+outright (503, 429, or 404 for a retired model) — the next model is launched alongside it. The first valid score wins and
 the losers are aborted. Measured: a saturated primary that used to cost 34–43s now lands in
 ~5s, at the cost of an occasional extra call.
 
@@ -87,12 +98,16 @@ Point the app at your proxy the first time you run it:
 
 1. Open the app — the camera is the home screen. Frame the full outfit, head to toe.
 2. Shoot (or tap the gallery icon to use an existing photo).
-3. Pick what you're **dressing for** (Everyday, Work, Evening out, Formal, Active) and tap
+3. Pick what you're **dressing for** (Everyday, Work, Evening out, Formal, Ceremony, Active) and tap
    **Score this outfit**. You'll get a 0–100 score for that occasion, five subscores, what
    works, and 2–3 concrete improvements.
 4. Add **your own score** at the bottom of the result. History then shows how often the model
    lands within ±5 of you, which is the M1 acceptance number.
-5. Every score is saved to **History** (tap the clock icon). Long-press a tile to delete it.
+5. Tap **Make it better** on a result for swaps from your wardrobe. The answer is saved with the
+   score; **Check again** asks afresh.
+6. The shirt icon opens the **Wardrobe**: add items by camera or gallery, check the suggested
+   details, and log what you wear. **Dress me** builds an outfit for an occasion.
+7. Every score is saved to **History** (tap the clock icon). Long-press a tile to delete it.
 
 ## Checks
 
@@ -120,13 +135,13 @@ under ~10s, history surviving restarts, and no API key in the app binary.
 
 ```
 src/
-  app/            Expo Router routes: index (camera) · score · history · settings
-  components/     Shared UI (buttons, top bar)
-  lib/            db (SQLite) · image (resize/compress/persist) · scoring (proxy client) · settings
+  app/            Expo Router routes: index (camera) · score · history · wardrobe · item · dress · settings
+  components/     Shared UI (buttons, chips, top bar) · wardrobe advice
+  lib/            db (SQLite) · image (resize/compress/persist) · api (proxy client) · scoring · wardrobe · settings
   theme.ts        Design tokens — colors, spacing, type scale, score bands
 proxy/
-  src/            Hono app: /health · /score · rubric prompt · Gemini client
-  styleup-proxy-qwen3vl.ipynb   same API, Qwen3-VL running locally (downloads its own weights)
+  src/            Hono app (app) · rubric prompt (rubric) · scoring (score) · wardrobe endpoints (wardrobe) · Gemini client (gemini)
+  styleup-proxy-qwen3vl.ipynb   /health and /score only, Qwen3-VL running locally (downloads its own weights)
 ```
 
 Run commands before declaring any task done: `npx tsc --noEmit` and `npx expo lint`.

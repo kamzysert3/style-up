@@ -59,6 +59,9 @@ export async function testConnection(
     if (body.auth === 'missing') {
       return { ok: false, error: 'Reachable, but this server needs an access token.' };
     }
+    if (body.auth === 'unconfigured') {
+      return { ok: false, error: 'Reachable, but PROXY_TOKEN is not set on the server.' };
+    }
     if (body.auth === 'wrong') {
       return { ok: false, error: 'Reachable, but the access token was rejected.' };
     }

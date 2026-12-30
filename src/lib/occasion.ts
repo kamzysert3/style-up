@@ -8,6 +8,7 @@ export const OCCASIONS = [
   { id: 'work', label: 'Work' },
   { id: 'evening', label: 'Evening out' },
   { id: 'formal', label: 'Formal' },
+  { id: 'ceremony', label: 'Ceremony' },
   { id: 'active', label: 'Active' },
 ] as const;
 

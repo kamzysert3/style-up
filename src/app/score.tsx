@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   AccessibilityInfo,
@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQLiteContext } from 'expo-sqlite';
 
 import {
+  ErrorNote,
   Eyebrow,
   IconButton,
   PressableScale,
@@ -25,11 +26,26 @@ import {
   SecondaryButton,
   TopBar,
 } from '@/components/ui';
+import { BuyCard, ItemAdvice } from '@/components/advice';
+import { describeError } from '@/lib/api';
 import { AGREEMENT_TOLERANCE, isAgreement } from '@/lib/calibration';
-import { deleteOutfit, getOutfit, setUserScore, type OutfitRecord } from '@/lib/db';
+import {
+  deleteOutfit,
+  getOutfit,
+  saveRecommendation,
+  setUserScore,
+  type OutfitRecord,
+} from '@/lib/db';
 import { haptic } from '@/lib/haptics';
+import { readPhotoBase64 } from '@/lib/image';
 import { easeOut, useReducedMotion } from '@/lib/motion';
 import { occasionLabel } from '@/lib/occasion';
+import {
+  listItems,
+  requestRecommendation,
+  type Recommendation,
+  type WardrobeItem,
+} from '@/lib/wardrobe';
 import { colors, radius, spacing, type, scoreBandLabel, scoreColor } from '@/theme';
 
 const STEPS = [-5, -1, 1, 5] as const;
@@ -172,6 +188,96 @@ function StepButton({ step, onPress }: { step: number; onPress: () => void }) {
   );
 }
 
+/**
+ * Swaps from the user's own wardrobe. Only asked for on tap: it costs a second
+ * model call, and the answer is saved with the score so it is paid for once.
+ */
+function WardrobeSection({
+  record,
+  onSave,
+}: {
+  record: OutfitRecord;
+  onSave: (recommendation: Recommendation) => Promise<void>;
+}) {
+  const db = useSQLiteContext();
+  const router = useRouter();
+  const [items, setItems] = useState<WardrobeItem[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<{ message: string; needsSettings: boolean } | null>(null);
+  const advice = record.recommendation;
+
+  // On focus, not mount: items can be added or deleted from here and back.
+  useFocusEffect(
+    useCallback(() => {
+      void listItems(db).then(setItems);
+    }, [db]),
+  );
+
+  async function ask() {
+    if (!items) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const image = await readPhotoBase64(record.photoUri);
+      await onSave(await requestRecommendation(image, record.occasion, items, record.improvements));
+      haptic.success();
+    } catch (err) {
+      setError(describeError(err, 'Could not get a recommendation.'));
+      haptic.error();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <Eyebrow>From your wardrobe</Eyebrow>
+      {advice ? (
+        <>
+          {advice.swaps.length === 0 ? (
+            <Text style={styles.listText}>
+              Nothing in your wardrobe clearly beats what you’re wearing.
+            </Text>
+          ) : null}
+          {advice.swaps.map((swap) => (
+            <ItemAdvice
+              key={swap.itemId}
+              item={items?.find((item) => item.id === swap.itemId) ?? null}
+              title={swap.itemName}
+            >
+              <Text style={styles.swapFor}>
+                {swap.replaces ? `Instead of ${swap.replaces}` : 'Add it'}
+              </Text>
+              <Text style={styles.swapReason}>{swap.reason}</Text>
+            </ItemAdvice>
+          ))}
+          {advice.buy ? <BuyCard buy={advice.buy} /> : null}
+        </>
+      ) : (
+        <Text style={styles.swapReason}>
+          {items?.length === 0
+            ? 'Your wardrobe is empty, so this can only suggest something to buy. Add what you own to get swaps.'
+            : 'See which of your own clothes would lift this outfit.'}
+        </Text>
+      )}
+      {error ? <ErrorNote {...error} /> : null}
+      {advice && !loading ? (
+        <SecondaryButton label="Check again" onPress={() => void ask()} />
+      ) : (
+        <PrimaryButton
+          label="Make it better"
+          onPress={() => void ask()}
+          loading={loading}
+          disabled={!items}
+        />
+      )}
+      {items?.length === 0 ? (
+        <SecondaryButton label="Add an item" onPress={() => router.push('/item')} />
+      ) : null}
+    </>
+  );
+}
+
 const SUBSCORE_LABELS: { key: keyof OutfitRecord['subscores']; label: string }[] = [
   { key: 'fit_silhouette', label: 'Fit & silhouette' },
   { key: 'color_harmony', label: 'Color harmony' },
@@ -268,7 +374,17 @@ export default function ScoreScreen() {
     async (value: number | null) => {
       if (!record) return;
       await setUserScore(db, record.id, value);
-      setRecord({ ...record, userScore: value });
+      setRecord((current) => current && { ...current, userScore: value });
+    },
+    [record, db],
+  );
+
+  const keepRecommendation = useCallback(
+    async (recommendation: Recommendation) => {
+      if (!record) return;
+      await saveRecommendation(db, record.id, recommendation);
+      // Merge into the latest record: the user may have rated it meanwhile.
+      setRecord((current) => current && { ...current, recommendation });
     },
     [record, db],
   );
@@ -386,8 +502,13 @@ export default function ScoreScreen() {
           </Reveal>
         ) : null}
 
-        {/* ---- subscores ---- */}
+        {/* ---- what they own that would help ---- */}
         <Reveal order={2} active={fresh} reduced={reduced} style={styles.section}>
+          <WardrobeSection record={record} onSave={keepRecommendation} />
+        </Reveal>
+
+        {/* ---- subscores ---- */}
+        <Reveal order={3} active={fresh} reduced={reduced} style={styles.section}>
           <Eyebrow>Breakdown</Eyebrow>
           {SUBSCORE_LABELS.map(({ key, label }) => {
             const value = record.subscores[key];
@@ -418,7 +539,7 @@ export default function ScoreScreen() {
 
         {/* ---- strengths ---- */}
         {record.strengths.length > 0 ? (
-          <Reveal order={3} active={fresh} reduced={reduced} style={styles.section}>
+          <Reveal order={4} active={fresh} reduced={reduced} style={styles.section}>
             <Eyebrow>What works</Eyebrow>
             {record.strengths.map((item, i) => (
               <View key={i} style={styles.listItem}>
@@ -436,7 +557,7 @@ export default function ScoreScreen() {
 
         {/* ---- the remaining improvements ---- */}
         {otherImprovements.length > 0 ? (
-          <Reveal order={4} active={fresh} reduced={reduced} style={styles.section}>
+          <Reveal order={5} active={fresh} reduced={reduced} style={styles.section}>
             <Eyebrow>Then</Eyebrow>
             {otherImprovements.map((item, i) => (
               <View key={i} style={styles.listItem}>
@@ -448,7 +569,7 @@ export default function ScoreScreen() {
         ) : null}
 
         {/* ---- calibration: the user's own score ---- */}
-        <Reveal order={5} active={fresh} reduced={reduced} style={styles.section}>
+        <Reveal order={6} active={fresh} reduced={reduced} style={styles.section}>
           <UserScoreSection
             key={record.id}
             modelScore={record.score}
@@ -458,7 +579,7 @@ export default function ScoreScreen() {
         </Reveal>
 
         {/* ---- actions ---- */}
-        <Reveal order={6} active={fresh} reduced={reduced} style={styles.actions}>
+        <Reveal order={7} active={fresh} reduced={reduced} style={styles.actions}>
           {/* dismissTo pops back to a screen already in the stack instead of piling on copies */}
           <PrimaryButton label="Shoot next outfit" onPress={() => router.dismissTo('/')} />
           <SecondaryButton
@@ -609,6 +730,16 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.ink,
     flex: 1,
+  },
+
+  swapFor: {
+    ...type.label,
+    fontWeight: '600',
+    color: colors.accent,
+  },
+  swapReason: {
+    ...type.body,
+    color: colors.inkMuted,
   },
 
   stepperRow: {

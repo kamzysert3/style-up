@@ -20,6 +20,9 @@ export default function RootLayout() {
           <Stack.Screen name="index" />
           <Stack.Screen name="score" />
           <Stack.Screen name="history" />
+          <Stack.Screen name="wardrobe" />
+          <Stack.Screen name="item" />
+          <Stack.Screen name="dress" />
           <Stack.Screen name="settings" />
         </Stack>
       </SQLiteProvider>
